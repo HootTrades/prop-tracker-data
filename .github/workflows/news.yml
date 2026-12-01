@@ -1,0 +1,56 @@
+name: Update news calendar
+
+on:
+  schedule:
+    - cron: "17 * * * *"      # every hour at :17
+  workflow_dispatch:           # "Run workflow" button for manual runs
+
+permissions:
+  contents: write
+
+concurrency:
+  group: news
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download this week's calendar
+        run: |
+          mkdir -p data
+          ok=0
+          for i in 1 2 3 4 5; do
+            code=$(curl -sS -A "Mozilla/5.0 (prop-tracker-calendar-mirror)" -o /tmp/news.json -w '%{http_code}' \
+                   https://nfs.faireconomy.media/ff_calendar_thisweek.json || true)
+            if [ "$code" = "200" ] && python3 - <<'PY'
+          import json, sys
+          d = json.load(open('/tmp/news.json'))
+          ok = isinstance(d, list) and len(d) > 0 and all('date' in e and 'title' in e for e in d)
+          if ok:
+              json.dump(d, open('data/news_thisweek.json', 'w'), ensure_ascii=False, separators=(',', ':'))
+          sys.exit(0 if ok else 1)
+          PY
+            then
+              echo "Saved $(python3 -c "import json;print(len(json.load(open('data/news_thisweek.json'))))") events"
+              ok=1; break
+            fi
+            echo "Attempt $i failed (HTTP $code) — waiting"
+            sleep $((i * 30))
+          done
+          if [ "$ok" != "1" ]; then echo "::warning::Feed unavailable this hour; keeping the previous copy."; fi
+
+      - name: Save if changed
+        run: |
+          git config user.name "calendar-bot"
+          git config user.email "calendar-bot@users.noreply.github.com"
+          git add data/news_thisweek.json 2>/dev/null || true
+          if git diff --cached --quiet; then
+            echo "No change."
+          else
+            git commit -m "Update calendar $(date -u +%Y-%m-%dT%H:%MZ)"
+            git push
+          fi
